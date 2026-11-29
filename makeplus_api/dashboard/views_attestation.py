@@ -79,6 +79,53 @@ def _parse_font_size(post_data, key, default):
         return default
 
 
+def _parse_width(post_data, key, default=0.8):
+    """Wrapping box width, sent by the page as a percentage (10-100)."""
+    try:
+        return max(0.1, min(1.0, float(post_data.get(key)) / 100))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_lines(post_data, key, default):
+    try:
+        return max(1, min(10, int(post_data.get(key, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+SAMPLE_POSTER_TITLE = (
+    "Évaluation de la prise en charge multidisciplinaire des patients atteints de "
+    "pathologies chroniques dans les services hospitaliers universitaires"
+)
+SAMPLE_CO_AUTHORS = (
+    "Amine Kaci, Sarah Belkacem, Yacine Meziane, Nadia Haddad, Karim Bouzid, "
+    "Lina Cherif, Mehdi Saadi, Rym Touati"
+)
+
+
+def eposter_preview_samples(event):
+    """
+    Texts for the ePoster preview: the event's own longest accepted poster
+    title and its submission with the most co-authors, so the organizer
+    positions the blocks against the worst real case. Falls back to long
+    sample texts when the event has no accepted ePoster yet.
+    """
+    from .attestation_service import format_co_authors
+    from .models_eposter import ScientificContributionSubmission
+    title, co_authors = '', ''
+    submissions = ScientificContributionSubmission.objects.filter(
+        event=event, type_participation='e_poster', status='accepted',
+    ).only('titre_travail', 'auteurs')
+    for sub in submissions:
+        if len(sub.titre_travail or '') > len(title):
+            title = sub.titre_travail
+        authors = format_co_authors(sub)
+        if len(authors) > len(co_authors):
+            co_authors = authors
+    return title or SAMPLE_POSTER_TITLE, co_authors or SAMPLE_CO_AUTHORS
+
+
 def _parse_template_fields_from_post(post_data):
     """
     Shared field parsing/validation for the settings form -- used both
@@ -114,11 +161,15 @@ def _parse_template_fields_from_post(post_data):
         'title_y': _parse_fraction(post_data, 'title_y', 0.65),
         'title_align': _parse_align(post_data, 'title_align'),
         'title_font_size': _parse_font_size(post_data, 'title_font_size', 30),
+        'title_max_width': _parse_width(post_data, 'title_max_width'),
+        'title_max_lines': _parse_lines(post_data, 'title_max_lines', 2),
 
         'co_authors_x': _parse_fraction(post_data, 'co_authors_x'),
         'co_authors_y': _parse_fraction(post_data, 'co_authors_y', 0.78),
         'co_authors_align': _parse_align(post_data, 'co_authors_align'),
         'co_authors_font_size': _parse_font_size(post_data, 'co_authors_font_size', 20),
+        'co_authors_max_width': _parse_width(post_data, 'co_authors_max_width'),
+        'co_authors_max_lines': _parse_lines(post_data, 'co_authors_max_lines', 3),
 
         'font_choice': font_choice,
         'font_weight': font_weight,
@@ -185,6 +236,8 @@ def attestation_settings(request, event_id):
         'weight_choices': AttestationTemplate.WEIGHT_CHOICES,
         'align_choices': AttestationTemplate.ALIGN_CHOICES,
     }
+    if template:
+        context['sample_title'], context['sample_co_authors'] = eposter_preview_samples(event)
     return render(request, 'dashboard/attestation/settings.html', context)
 
 
@@ -234,12 +287,13 @@ def attestation_preview_pdf(request, event_id):
     is_eposter_preview = request.POST.get('eposter_preview') == '1' if request.method == 'POST' else False
 
     from .attestation_service import generate_attestation_pdf
+    sample_title, sample_co_authors = eposter_preview_samples(event) if is_eposter_preview else (None, None)
     try:
         pdf_bytes = generate_attestation_pdf(
             preview,
             "Jean Dupont",
-            poster_title="Titre de l'étude scientifique présentée" if is_eposter_preview else None,
-            co_authors_text="Amine Kaci, Sarah Belkacem, Yacine Meziane" if is_eposter_preview else None,
+            poster_title=sample_title,
+            co_authors_text=sample_co_authors,
         )
     except Exception as e:
         messages.error(request, f"Erreur lors de la génération de l'aperçu : {e}")

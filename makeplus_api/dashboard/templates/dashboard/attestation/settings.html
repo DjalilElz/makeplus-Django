@@ -36,6 +36,21 @@
     }
     .attestation-preview-text.align-left { transform: translate(0, -50%); }
     .attestation-preview-text.align-right { transform: translate(-100%, -50%); }
+    /* Title / co-authors: a wrapping box, positioned by JS (left/top in
+       px) exactly like the PDF -- first line on the clicked point. */
+    .attestation-preview-block {
+        position: absolute;
+        white-space: normal;
+        line-height: 1.25;
+        pointer-events: none;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+    }
+    .attestation-preview-block.align-left { text-align: left; }
+    .attestation-preview-block.align-center { text-align: center; }
+    .attestation-preview-block.align-right { text-align: right; }
+    .attestation-preview-block .unit { white-space: nowrap; }
+    .attestation-preview-block.field-active,
     .attestation-preview-text.field-active {
         outline: 2px dashed #0d6efd;
         outline-offset: 4px;
@@ -113,8 +128,13 @@
                     <div id="attestation-preview-wrap">
                         <img id="attestation-preview-img" src="{{ template.template_image.url }}" alt="Modèle d'attestation">
                         <div id="preview-text-name" class="attestation-preview-text align-{{ template.text_align }} field-active">Jean Dupont</div>
-                        <div id="preview-text-title" class="attestation-preview-text align-{{ template.title_align }} d-none">Titre de l'étude scientifique présentée</div>
-                        <div id="preview-text-co_authors" class="attestation-preview-text align-{{ template.co_authors_align }} d-none">Amine Kaci, Sarah Belkacem, Yacine Meziane</div>
+                        <div id="preview-text-title" class="attestation-preview-block d-none" data-text="{{ sample_title }}" data-joiner=" "></div>
+                        <div id="preview-text-co_authors" class="attestation-preview-block d-none" data-text="{{ sample_co_authors }}" data-joiner=", "></div>
+                    </div>
+                    <div class="alert alert-info small py-2 mt-2 d-none" id="eposter-preview-help">
+                        <i class="bi bi-info-circle"></i>
+                        L'aperçu utilise <strong>le titre le plus long</strong> et <strong>la liste de co-auteurs la plus longue</strong> parmi les ePosters acceptés de cet événement (ou un exemple long s'il n'y en a pas encore).
+                        Le cadre pointillé montre la zone réservée&nbsp;: le texte passe à la ligne à l'intérieur, et la taille diminue automatiquement si le texte dépasse le nombre de lignes choisi.
                     </div>
                     <div class="form-text">Le titre et les co-auteurs ne sont dessinés que si l'option « Ajouter le titre du poster » ci-dessous est activée, et seulement pour les présentateurs ePoster acceptés (détectés par e-mail).</div>
                 </div>
@@ -144,6 +164,22 @@
                         <input type="hidden" name="font_size" id="font_size_input" value="{{ template.font_size }}">
                         <input type="hidden" name="title_font_size" id="title_font_size_input" value="{{ template.title_font_size }}">
                         <input type="hidden" name="co_authors_font_size" id="co_authors_font_size_input" value="{{ template.co_authors_font_size }}">
+                    </div>
+                    <div class="col-md-4 d-none block-only">
+                        <label class="form-label fw-bold" id="width-label">Largeur max</label>
+                        <div class="d-flex align-items-center gap-2">
+                            <input type="range" class="form-range" id="active-width-input" min="10" max="100" step="1">
+                            <span class="small text-muted" id="active-width-value" style="min-width: 3em;"></span>
+                        </div>
+                        <input type="hidden" name="title_max_width" id="title_max_width_input" value="{% widthratio template.title_max_width 1 100 %}">
+                        <input type="hidden" name="co_authors_max_width" id="co_authors_max_width_input" value="{% widthratio template.co_authors_max_width 1 100 %}">
+                    </div>
+                    <div class="col-md-4 d-none block-only">
+                        <label class="form-label fw-bold" id="lines-label">Lignes max</label>
+                        <input type="number" class="form-control" id="active-lines-input" min="1" max="10">
+                        <input type="hidden" name="title_max_lines" id="title_max_lines_input" value="{{ template.title_max_lines }}">
+                        <input type="hidden" name="co_authors_max_lines" id="co_authors_max_lines_input" value="{{ template.co_authors_max_lines }}">
+                        <div class="form-text" id="shrink-note"></div>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label fw-bold">Couleur (partagée)</label>
@@ -243,6 +279,16 @@
     const fontChoiceInput = document.getElementById('font_choice_input');
     const fontWeightInput = document.getElementById('font_weight_input');
     const fontColorInput = document.getElementById('font_color_input');
+    const activeWidthInput = document.getElementById('active-width-input');
+    const activeWidthValue = document.getElementById('active-width-value');
+    const activeLinesInput = document.getElementById('active-lines-input');
+    const widthLabel = document.getElementById('width-label');
+    const linesLabel = document.getElementById('lines-label');
+    const shrinkNote = document.getElementById('shrink-note');
+    const blockOnly = document.querySelectorAll('.block-only');
+    const eposterHelp = document.getElementById('eposter-preview-help');
+    const MIN_SHRINK = 0.5;  // same as attestation_service.MIN_SHRINK
+    const shrunkSize = {};   // field -> real px size actually used after auto-fit
 
     // Each positionable element on the certificate: its own overlay,
     // hidden x/y/align/size inputs, and a human label for the shared
@@ -257,11 +303,13 @@
             label: 'Titre du poster', el: document.getElementById('preview-text-title'),
             x: document.getElementById('title_x_input'), y: document.getElementById('title_y_input'),
             align: document.getElementById('title_align_input'), size: document.getElementById('title_font_size_input'),
+            width: document.getElementById('title_max_width_input'), lines: document.getElementById('title_max_lines_input'),
         },
         co_authors: {
             label: 'Co-auteurs', el: document.getElementById('preview-text-co_authors'),
             x: document.getElementById('co_authors_x_input'), y: document.getElementById('co_authors_y_input'),
             align: document.getElementById('co_authors_align_input'), size: document.getElementById('co_authors_font_size_input'),
+            width: document.getElementById('co_authors_max_width_input'), lines: document.getElementById('co_authors_max_lines_input'),
         },
     };
     let activeField = 'name';
@@ -283,19 +331,90 @@
 
     function updatePosition(fieldKey, xFrac, yFrac) {
         const f = FIELDS[fieldKey];
-        f.el.style.left = (xFrac * 100) + '%';
-        f.el.style.top = (yFrac * 100) + '%';
         f.x.value = xFrac.toFixed(4);
         f.y.value = yFrac.toFixed(4);
+        if (!f.width) {
+            f.el.style.left = (xFrac * 100) + '%';
+            f.el.style.top = (yFrac * 100) + '%';
+        } else {
+            updateFieldStyle(fieldKey);
+        }
+    }
+
+    function escapeHtml(t) {
+        return t.replace(/[&<>"]/g, function(c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; });
+    }
+
+    // Title / co-authors: same rules as the PDF -- wrap inside the box,
+    // shrink the font (down to half) while it needs more than max lines,
+    // then cut the rest. Names of the co-author list never split across
+    // two lines unless a single name is wider than the box.
+    function layoutBlock(fieldKey) {
+        const f = FIELDS[fieldKey];
+        if (f.el.classList.contains('d-none')) return;
+        const scale = displayScale();
+        const boxW = (parseFloat(f.width.value) || 80) / 100 * img.clientWidth;
+        const maxLines = Math.max(1, parseInt(f.lines.value || '1', 10));
+        const joiner = f.el.dataset.joiner;
+        const text = f.el.dataset.text || '';
+        if (!f.el.dataset.rendered) {
+            if (joiner === ', ') {
+                const names = text.split(',').map(function(n) { return n.trim(); }).filter(Boolean);
+                f.el.innerHTML = names.map(function(n, i) {
+                    return '<span class="unit">' + escapeHtml(n) + (i < names.length - 1 ? ',' : '') + '</span>';
+                }).join(' ');
+            } else {
+                f.el.textContent = text;
+            }
+            f.el.dataset.rendered = '1';
+        }
+        f.el.style.width = boxW + 'px';
+        f.el.style.maxHeight = 'none';
+        const chosen = parseInt(f.size.value || '20', 10);
+        const minSize = Math.max(8, Math.floor(chosen * MIN_SHRINK));
+        let size = chosen;
+        let lineH;
+        while (true) {
+            f.el.style.fontSize = (size * scale) + 'px';
+            lineH = size * scale * 1.25;
+            const lines = Math.round(f.el.scrollHeight / lineH);
+            if (lines <= maxLines || size <= minSize) break;
+            size = Math.max(minSize, Math.min(size - 1, Math.floor(size * 0.92)));
+        }
+        shrunkSize[fieldKey] = size;
+        f.el.style.maxHeight = (lineH * maxLines + 1) + 'px';
+        const x = parseFloat(f.x.value) * img.clientWidth;
+        const y = parseFloat(f.y.value) * img.clientHeight;
+        const align = f.align.value;
+        const left = align === 'center' ? x - boxW / 2 : (align === 'right' ? x - boxW : x);
+        f.el.style.left = left + 'px';
+        f.el.style.top = (y - lineH / 2) + 'px';
     }
 
     function updateFieldStyle(fieldKey) {
         const f = FIELDS[fieldKey];
-        f.el.className = 'attestation-preview-text align-' + f.align.value + (fieldKey === activeField ? ' field-active' : '');
+        const base = f.width ? 'attestation-preview-block' : 'attestation-preview-text';
+        const hidden = f.el.classList.contains('d-none') ? ' d-none' : '';
+        f.el.className = base + ' align-' + f.align.value + (fieldKey === activeField ? ' field-active' : '') + hidden;
         f.el.style.fontFamily = FONT_CSS_MAP[fontChoiceInput.value] || 'serif';
         f.el.style.fontWeight = WEIGHT_CSS_MAP[fontWeightInput.value] || 400;
-        f.el.style.fontSize = (parseInt(f.size.value || '20', 10) * displayScale()) + 'px';
         f.el.style.color = fontColorInput.value;
+        if (f.width) {
+            layoutBlock(fieldKey);
+        } else {
+            f.el.style.fontSize = (parseInt(f.size.value || '20', 10) * displayScale()) + 'px';
+        }
+        if (fieldKey === activeField) updateShrinkNote();
+    }
+
+    function updateShrinkNote() {
+        const f = FIELDS[activeField];
+        if (!f.width) { shrinkNote.textContent = ''; return; }
+        const chosen = parseInt(f.size.value || '20', 10);
+        const used = shrunkSize[activeField];
+        shrinkNote.textContent = (used && used < chosen)
+            ? 'Texte long : taille réduite automatiquement à ' + used + ' px.'
+            : '';
     }
 
     function updateAllStyles() {
@@ -315,6 +434,14 @@
         sizeLabel.textContent = 'Taille (px) -- ' + f.label;
         activeAlignInput.value = f.align.value;
         activeSizeInput.value = f.size.value;
+        blockOnly.forEach(function(el) { el.classList.toggle('d-none', !f.width); });
+        if (f.width) {
+            widthLabel.textContent = 'Largeur max -- ' + f.label;
+            linesLabel.textContent = 'Lignes max -- ' + f.label;
+            activeWidthInput.value = f.width.value;
+            activeWidthValue.textContent = f.width.value + ' %';
+            activeLinesInput.value = f.lines.value;
+        }
         updateAllStyles();
     }
 
@@ -329,6 +456,8 @@
         FIELDS.co_authors.el.classList.toggle('d-none', !showEposterFields);
         fieldSelector.querySelector('[data-field="title"]').classList.toggle('d-none', !showEposterFields);
         fieldSelector.querySelector('[data-field="co_authors"]').classList.toggle('d-none', !showEposterFields);
+        eposterHelp.classList.toggle('d-none', !showEposterFields);
+        updateAllStyles();
         if (!showEposterFields && activeField !== 'name') {
             selectField('name');
         }
@@ -342,6 +471,20 @@
         FIELDS[activeField].size.value = activeSizeInput.value;
         updateAllStyles();
     });
+    activeWidthInput.addEventListener('input', function() {
+        const f = FIELDS[activeField];
+        if (!f.width) return;
+        f.width.value = activeWidthInput.value;
+        activeWidthValue.textContent = activeWidthInput.value + ' %';
+        updateAllStyles();
+    });
+    activeLinesInput.addEventListener('input', function() {
+        const f = FIELDS[activeField];
+        if (!f.lines) return;
+        f.lines.value = activeLinesInput.value;
+        updateAllStyles();
+    });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(updateAllStyles);
     fontChoiceInput.addEventListener('change', updateAllStyles);
     fontWeightInput.addEventListener('change', updateAllStyles);
     fontColorInput.addEventListener('input', updateAllStyles);

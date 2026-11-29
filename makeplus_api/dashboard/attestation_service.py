@@ -115,6 +115,117 @@ def _draw_positioned_text(draw, img, template, text, x_frac, y_frac, align, font
     draw.text((draw_x, draw_y), text, font=font, fill=template.font_color)
 
 
+LINE_HEIGHT = 1.25  # same value as the settings page preview (CSS line-height)
+MIN_SHRINK = 0.5    # a block never shrinks below half its chosen font size
+
+
+def _text_width(draw, text, font):
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return bbox[2] - bbox[0]
+
+
+def _wrap_units(draw, units, joiner, font, max_width):
+    """
+    Greedy line filling. `units` are the pieces that should stay together
+    (words of a title, whole names of the co-author list); a unit that is
+    wider than the box on its own is split on spaces, then on characters.
+    Lines of a comma list keep their trailing comma.
+    """
+    trail = joiner.rstrip()  # "," for co-authors, "" for a title
+    lines, current = [], []
+    pending = list(units)
+    while pending:
+        unit = pending.pop(0)
+        candidate = joiner.join(current + [unit])
+        suffix = trail if pending else ''
+        if _text_width(draw, candidate + suffix, font) <= max_width:
+            current.append(unit)
+            continue
+        if current:
+            lines.append(joiner.join(current) + trail)
+            current = []
+            pending.insert(0, unit)
+            continue
+        # The unit alone is too wide: split it.
+        if joiner != ' ' and ' ' in unit.strip():
+            # One name too long for the box: lay its words out like a title.
+            sub = _wrap_units(draw, unit.split(), ' ', font, max_width)
+            lines.extend(sub[:-1])
+            current = [sub[-1]]
+            continue
+        piece = ''
+        for ch in unit:
+            if piece and _text_width(draw, piece + ch, font) > max_width:
+                lines.append(piece)
+                piece = ''
+            piece += ch
+        current = [piece]
+    if current:
+        lines.append(joiner.join(current))
+    return lines
+
+
+def _ellipsize(draw, line, font, max_width):
+    line = line.rstrip(' ,')
+    while line and _text_width(draw, line + '…', font) > max_width:
+        line = line[:-1].rstrip(' ,')
+    return line + '…'
+
+
+def fit_text_block(draw, template, text, font_size, max_width, max_lines, joiner=' '):
+    """
+    Wraps `text` into at most `max_lines` lines no wider than `max_width`
+    pixels. When the text needs more lines at the chosen size, the font
+    is reduced step by step (never below half of it); if it still does
+    not fit, the last line is cut with an ellipsis. Returns
+    (font, size, lines).
+    """
+    max_lines = max(1, int(max_lines or 1))
+    units = [u for u in (text.split(joiner.strip()) if joiner.strip() else text.split()) if u.strip()]
+    units = [u.strip() for u in units]
+    min_size = max(8, int(font_size * MIN_SHRINK))
+    size = font_size
+    while True:
+        font = _load_font(template, size)
+        lines = _wrap_units(draw, units, joiner, font, max_width)
+        if len(lines) <= max_lines or size <= min_size:
+            break
+        size = max(min_size, min(size - 1, int(size * 0.92)))
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = _ellipsize(draw, lines[-1], font, max_width)
+    return font, size, lines
+
+
+def _draw_text_block(draw, img, template, text, x_frac, y_frac, align, font_size,
+                     max_width_frac, max_lines, joiner=' '):
+    """
+    Multi-line version of _draw_positioned_text for the poster title and
+    the co-authors. The first line sits exactly where a single line used
+    to (centered on the clicked point), extra lines flow downwards. The
+    box is max_width_frac of the image width, placed like the text
+    (centered on x, starting at x, or ending at x).
+    """
+    if not text:
+        return
+    max_width = max(20, float(max_width_frac or 0.8) * img.width)
+    font, size, lines = fit_text_block(draw, template, text, font_size, max_width, max_lines, joiner)
+    x = x_frac * img.width
+    y = y_frac * img.height
+    line_height = size * LINE_HEIGHT
+    ref = draw.textbbox((0, 0), lines[0], font=font)
+    mid_y = (ref[1] + ref[3]) / 2
+    for i, line in enumerate(lines):
+        bbox = draw.textbbox((0, 0), line, font=font)
+        if align == 'center':
+            draw_x = x - (bbox[0] + bbox[2]) / 2
+        elif align == 'right':
+            draw_x = x - bbox[2]
+        else:
+            draw_x = x - bbox[0]
+        draw.text((draw_x, y - mid_y + i * line_height), line, font=font, fill=template.font_color)
+
+
 # Template image bytes by stored file name. Production media storage is
 # a slow HTTP server (a 1.2 MB template took ~25-30 s to download, close
 # to its 30 s timeout), and every attestation used to download the same
@@ -171,8 +282,13 @@ def generate_attestation_pdf(template, full_name, poster_title=None, co_authors_
     draw = ImageDraw.Draw(img)
 
     _draw_positioned_text(draw, img, template, full_name, template.text_x, template.text_y, template.text_align, template.font_size)
-    _draw_positioned_text(draw, img, template, poster_title, template.title_x, template.title_y, template.title_align, template.title_font_size)
-    _draw_positioned_text(draw, img, template, co_authors_text, template.co_authors_x, template.co_authors_y, template.co_authors_align, template.co_authors_font_size)
+    _draw_text_block(draw, img, template, poster_title, template.title_x, template.title_y,
+                     template.title_align, template.title_font_size,
+                     getattr(template, 'title_max_width', 0.8), getattr(template, 'title_max_lines', 2))
+    _draw_text_block(draw, img, template, co_authors_text, template.co_authors_x, template.co_authors_y,
+                     template.co_authors_align, template.co_authors_font_size,
+                     getattr(template, 'co_authors_max_width', 0.8), getattr(template, 'co_authors_max_lines', 3),
+                     joiner=', ')
 
     buffer = io.BytesIO()
     img.save(buffer, format='PDF')

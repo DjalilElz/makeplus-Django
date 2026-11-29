@@ -1036,11 +1036,20 @@
                         <!-- Success Message (hidden initially) -->
                         <div id="success-message" class="d-none">
                             <i class="bi bi-check-circle-fill"></i>
+                            {% if submission_type == 'e_poster' %}
+                            <h2>Félicitations, votre e-poster a bien été soumis !</h2>
+                            <p class="text-muted" style="font-size: 1.1rem; line-height: 1.6;">
+                                Vous allez recevoir un e-mail de confirmation d'ici quelques instants
+                                (pensez à vérifier vos courriers indésirables si besoin).<br>
+                                Au plaisir de vous retrouver au congrès !
+                            </p>
+                            {% else %}
                             <h2>Soumission finale réussie !</h2>
                             <p class="text-muted" style="font-size: 1.1rem; line-height: 1.6;">
                                 Votre {{ submission_label }} finale a été soumise avec succès.<br>
                                 Vous recevrez un email de confirmation sous peu.
                             </p>
+                            {% endif %}
                             {% if submission_type == 'e_poster' %}
                             <a href="{% url 'public_final_submission_eposter' event.id %}" class="btn btn-primary mt-3">
                             {% else %}

@@ -90,6 +90,16 @@ class AttestationTemplate(models.Model):
     co_authors_align = models.CharField(max_length=10, choices=ALIGN_CHOICES, default='center')
     co_authors_font_size = models.PositiveIntegerField(default=20)
 
+    # Long poster titles / long co-author lists: each block wraps onto
+    # several lines inside a box of max_width (fraction of the image
+    # width), at most max_lines lines. If the text still does not fit,
+    # the font shrinks automatically (down to half the chosen size), and
+    # only as a last resort the last line ends with "...".
+    title_max_width = models.FloatField(default=0.8, verbose_name="Titre - Largeur max (fraction)")
+    title_max_lines = models.PositiveIntegerField(default=2, verbose_name="Titre - Lignes max")
+    co_authors_max_width = models.FloatField(default=0.8, verbose_name="Co-auteurs - Largeur max (fraction)")
+    co_authors_max_lines = models.PositiveIntegerField(default=3, verbose_name="Co-auteurs - Lignes max")
+
     font_choice = models.CharField(max_length=30, choices=FONT_CHOICES, default='playfair')
     font_weight = models.CharField(max_length=10, choices=WEIGHT_CHOICES, default='regular')
     font_color = models.CharField(max_length=7, default='#000000', verbose_name="Couleur (hex)")
