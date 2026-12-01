@@ -48,12 +48,67 @@ def find_eposter_submission(participant, event):
         return None
 
     from .models_eposter import ScientificContributionSubmission
-    return ScientificContributionSubmission.objects.filter(
+    submission = ScientificContributionSubmission.objects.filter(
         event=event,
         email__iexact=participant.user.email,
         type_participation='e_poster',
         status='accepted',
     ).first()
+    if submission:
+        return submission
+    # Events without a call-for-abstracts stage only have the final
+    # submission form: an ePoster final submission counts too.
+    return eposter_final_submissions(event).filter(email__iexact=participant.user.email).first()
+
+
+def eposter_final_submissions(event):
+    """ePoster final submissions of an event, newest first."""
+    from django.db.models import Q
+    from .models_eposter import ScientificContributionFinalSubmission
+    return ScientificContributionFinalSubmission.objects.filter(
+        Q(submission_type='e_poster')
+        | Q(submission_type__isnull=True, original_submission__type_participation='e_poster'),
+        event=event,
+    ).order_by('-submitted_at')
+
+
+def unique_eposter_final_submissions(event):
+    """
+    One entry per poster: a presenter who re-submitted the same poster
+    (same e-mail and title) counts once, with the latest version kept.
+    A presenter with several different posters gets one entry per poster.
+    """
+    seen = set()
+    result = []
+    for final in eposter_final_submissions(event):
+        key = ((final.email or '').strip().lower(), ' '.join((final.titre or '').lower().split()))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(final)
+    return result
+
+
+def _clean_person_name(name):
+    """Collapses spaces; names typed all lower- or all upper-case get capitalized."""
+    name = ' '.join((name or '').split())
+    if name and (name.islower() or name.isupper()):
+        name = name.title()
+    return name
+
+
+def final_presenter_name(final):
+    """The presenting author typed on the final submission form."""
+    return _clean_person_name(final.auteurs) or _clean_person_name(final.nom)
+
+
+def poster_title(submission):
+    if submission is None:
+        return ''
+    title = getattr(submission, 'titre_travail', None)
+    if title is None:
+        title = getattr(submission, 'titre', '')
+    return ' '.join((title or '').split())
 
 
 def format_co_authors(submission):
@@ -63,13 +118,38 @@ def format_co_authors(submission):
     exactly as submitted (no de-duplication against the presenter's own
     name), joined into one comma-separated line.
     """
-    if not submission or not submission.auteurs:
+    if not submission:
+        return ''
+    if not hasattr(submission, 'titre_travail'):
+        return _format_final_co_authors(submission.co_auteurs)
+    if not submission.auteurs:
         return ''
     names = []
     for author in submission.auteurs:
         name = f"{author.get('prenom', '')} {author.get('nom', '')}".strip()
         if name:
             names.append(name)
+    return ', '.join(names)
+
+
+def _format_final_co_authors(text):
+    """
+    The final submission form has one free-text box, typed as one
+    co-author per line, usually "Name - affiliation" (e.g. "Naima Bahaz -
+    CHU Bab El Oued"). Only the names go on the attestation; a name's own
+    hyphen ("Dahou-Makhloufi") has no spaces around it and is kept.
+    """
+    import re
+    names = []
+    for line in re.split(r'[\r\n;]+', text or ''):
+        line = line.strip()
+        if not line:
+            continue
+        parts = [line] if re.search(r'\s[-–—]\s', line) else line.split(',')
+        for part in parts:
+            name = _clean_person_name(re.split(r'\s[-–—]\s', part)[0].strip(' ,-–—'))
+            if name:
+                names.append(name)
     return ', '.join(names)
 
 
@@ -305,7 +385,7 @@ def _build_email_context(participant, event, full_name, submission=None):
         'event_location': event.location or '',
         'event_start_date': event.start_date.strftime('%d/%m/%Y') if event.start_date else '',
         'event_end_date': event.end_date.strftime('%d/%m/%Y') if event.end_date else '',
-        'titre': submission.titre_travail if submission else '',
+        'titre': poster_title(submission),
         'co_auteurs': format_co_authors(submission) if submission else '',
     }
 
@@ -340,9 +420,6 @@ def send_attestation_to_participant(template, participant, sent_by=None):
     'eposter' e-mail template instead of 'participant' -- a plain
     participant is completely unaffected by any of this.
     """
-    full_name = get_participant_full_name(participant)
-    event = template.event
-
     if not participant.user.email:
         return False, "Ce participant n'a pas d'adresse e-mail."
 
@@ -351,14 +428,33 @@ def send_attestation_to_participant(template, participant, sent_by=None):
     # participation attestation and the participant e-mail.
     submission = None
     if getattr(template, 'include_eposter_details', False):
-        submission = find_eposter_submission(participant, event)
+        submission = find_eposter_submission(participant, template.event)
+    return _generate_and_send(template, get_participant_full_name(participant), participant.user.email, submission)
+
+
+def send_attestation_to_final_submission(template, final_submission, sent_by=None):
+    """
+    Same as send_attestation_to_participant, for an ePoster presenter who
+    only filled in the final submission form (no account / registration):
+    one attestation per poster, addressed to the presenting author at the
+    submission's e-mail.
+    """
+    email = (final_submission.email or '').strip()
+    if not email:
+        return False, "Cette soumission n'a pas d'adresse e-mail."
+    submission = final_submission if getattr(template, 'include_eposter_details', False) else None
+    return _generate_and_send(template, final_presenter_name(final_submission), email, submission)
+
+
+def _generate_and_send(template, full_name, email, submission):
+    event = template.event
     recipient_type = 'eposter' if submission else 'participant'
 
     try:
         pdf_bytes = generate_attestation_pdf(
             template,
             full_name,
-            poster_title=submission.titre_travail if submission else None,
+            poster_title=poster_title(submission) if submission else None,
             co_authors_text=format_co_authors(submission) if submission else None,
         )
     except Exception as e:
@@ -369,7 +465,7 @@ def send_attestation_to_participant(template, participant, sent_by=None):
         event=event, recipient_type=recipient_type, is_active=True
     ).first()
 
-    context = Context(_build_email_context(participant, event, full_name, submission))
+    context = Context(_build_email_context(None, event, full_name, submission))
     if email_template:
         subject = Template(email_template.subject).render(context)
         html_content = Template(email_template.body_html).render(context)
@@ -382,7 +478,7 @@ def send_attestation_to_participant(template, participant, sent_by=None):
 
     from .email_sender import send_email
     success, error, _message_id = send_email(
-        to_email=participant.user.email,
+        to_email=email,
         subject=subject,
         html_content=html_content,
         to_name=full_name,
@@ -390,6 +486,13 @@ def send_attestation_to_participant(template, participant, sent_by=None):
         attachments=[{'name': safe_filename, 'content': pdf_bytes, 'mimetype': 'application/pdf'}],
     )
     return success, error
+
+
+def send_attestation_for_log(template, log, sent_by=None):
+    """Dispatches a send-log row to the right sender."""
+    if log.final_submission_id:
+        return send_attestation_to_final_submission(template, log.final_submission, sent_by=sent_by)
+    return send_attestation_to_participant(template, log.participant, sent_by=sent_by)
 
 
 def _send_presence_attestation_now(log_id):

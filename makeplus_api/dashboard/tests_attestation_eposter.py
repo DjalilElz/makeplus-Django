@@ -240,3 +240,127 @@ class AttestationTextWrappingTests(TestCase):
         self.assertContains(page, 'id="active-width-input"')
         self.assertContains(page, 'name="title_max_width" id="title_max_width_input" value="80"')
         self.assertContains(page, "pathologies chroniques")
+
+
+@override_settings(MEDIA_ROOT=_TEST_MEDIA)
+class FinalSubmissionAttestationTests(TestCase):
+    """
+    Events without a call-for-abstracts stage: ePoster presenters only fill
+    in the final submission form and never register -- they must still be
+    listed and receive an attestation per poster.
+    """
+
+    CO = ("Nawel  Zehraoui  - CHU bab eloued\nNaima Bahaz  - CHU bab eloued\n"
+          "Chafia Dahou-Makhloufi - CHU bab eloued\n\nfarida  mechid  - CHU bab eloued")
+
+    def setUp(self):
+        from dashboard.models_attestation import AttestationTemplate
+        self.event = Event.objects.create(name="Rhumato", start_date=timezone.now(),
+                                          end_date=timezone.now() + timedelta(days=2), location="Tizi Ouzou")
+        self.template = AttestationTemplate.objects.create(
+            event=self.event, include_eposter_details=True,
+            template_image=SimpleUploadedFile('t.png', b'x', content_type='image/png'))
+        self.poster = self._final('nadhir@example.com', 'nadhir ghecham', 'Goutte et arthrose', self.CO)
+        # Re-submission of the same poster: listed once (latest kept).
+        self.poster_v2 = self._final('NADHIR@example.com', 'Nadhir Ghecham', 'Goutte  et arthrose', self.CO)
+        self.second = self._final('nadhir@example.com', 'Nadhir Ghecham', 'Ostéoporose', '')
+        self.oral = self._final('oral@example.com', 'Oral Person', 'Talk', '', kind='communication_orale')
+        registered = User.objects.create_user(username='reg', email='reg@example.com', password='x',
+                                              first_name='Reg', last_name='Istered')
+        self.participant = create_participant_for_event(registered, self.event)
+        self.registered_final = self._final('REG@example.com', 'Reg Istered', 'Registered poster', '')
+        self.admin = User.objects.create_superuser('boss', 'boss@example.com', 'x')
+        self.client.force_login(self.admin)
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(_TEST_MEDIA, ignore_errors=True)
+
+    def _final(self, email, auteurs, titre, co, kind='e_poster'):
+        from dashboard.models_eposter import ScientificContributionFinalSubmission
+        return ScientificContributionFinalSubmission.objects.create(
+            event=self.event, submission_type=kind, nom=auteurs.split()[-1], email=email, telephone='0',
+            titre=titre, auteurs=auteurs, co_auteurs=co,
+            abstract_file=SimpleUploadedFile('a.pdf', b'%PDF', content_type='application/pdf'))
+
+    def _url(self):
+        from django.urls import reverse
+        return reverse('dashboard:attestation_send', args=[self.event.id])
+
+    def test_co_authors_keep_names_and_drop_affiliations(self):
+        from dashboard.attestation_service import format_co_authors
+        self.assertEqual(format_co_authors(self.poster),
+                         'Nawel Zehraoui, Naima Bahaz, Chafia Dahou-Makhloufi, Farida Mechid')
+        self.poster.co_auteurs = 'Ali Ben, Sara Kaci'
+        self.assertEqual(format_co_authors(self.poster), 'Ali Ben, Sara Kaci')
+
+    def test_picker_lists_unregistered_presenters_once_per_poster(self):
+        page = self.client.get(self._url())
+        self.assertContains(page, 'Présentateurs ePoster -- soumission finale (2)')
+        self.assertContains(page, 'Nadhir Ghecham')
+        self.assertContains(page, 'Ostéoporose')
+        self.assertContains(page, 'name="final_ids"', count=2)
+        self.assertContains(page, 'value="%s"' % self.poster_v2.id)            # latest version of a re-submission
+        self.assertNotContains(page, 'value="%s"' % self.poster.id)
+        self.assertNotContains(page, 'value="%s"' % self.oral.id)              # oral talks are not ePosters
+        self.assertNotContains(page, 'value="%s"' % self.registered_final.id)  # already in the participant list
+        self.assertContains(self.client.get(self._url() + '?search=ostéo'), 'name="final_ids"', count=1)
+
+    def test_send_to_final_submission_draws_poster_and_emails_the_presenter(self):
+        from dashboard.models_attestation import AttestationSendLog
+        finals = AttestationSendLog.objects.filter(final_submission__isnull=False)
+        self.client.post(self._url(), {'action': 'start', 'final_ids': [str(self.second.id)]})
+        self.assertEqual(finals.get().status, 'pending')
+        with mock.patch('dashboard.attestation_service.generate_attestation_pdf', return_value=b'%PDF') as pdf, \
+                mock.patch('dashboard.email_sender.send_email', return_value=(True, None, 'id')) as email:
+            data = self.client.post(self._url(), {'action': 'batch'}).json()
+        self.assertEqual((data['sent_this_batch'], data['done']), (1, True))
+        self.assertEqual(pdf.call_args.args[1], 'Nadhir Ghecham')
+        self.assertEqual(pdf.call_args.kwargs['poster_title'], 'Ostéoporose')
+        self.assertEqual(email.call_args.kwargs['to_email'], 'nadhir@example.com')
+        self.assertIn('Ostéoporose', email.call_args.kwargs['html_content'])
+        self.assertEqual(finals.get().status, 'sent')
+        # Shown as sent, skipped on a second send unless "resend".
+        self.assertContains(self.client.get(self._url()), 'Déjà envoyée')
+        self.client.post(self._url(), {'action': 'start', 'final_ids': [str(self.second.id)]})
+        self.assertEqual(finals.get().status, 'sent')
+        self.client.post(self._url(), {'action': 'start', 'final_ids': [str(self.second.id)], 'resend': '1'})
+        self.assertEqual(finals.get().status, 'pending')
+
+    def test_full_poster_details_from_a_final_submission(self):
+        from dashboard.attestation_service import send_attestation_to_final_submission
+        with mock.patch('dashboard.attestation_service.generate_attestation_pdf', return_value=b'%PDF') as pdf, \
+                mock.patch('dashboard.email_sender.send_email', return_value=(True, None, 'id')):
+            self.assertEqual(send_attestation_to_final_submission(self.template, self.poster), (True, None))
+        self.assertEqual(pdf.call_args.args[1], 'Nadhir Ghecham')
+        self.assertEqual(pdf.call_args.kwargs['co_authors_text'],
+                         'Nawel Zehraoui, Naima Bahaz, Chafia Dahou-Makhloufi, Farida Mechid')
+
+    def test_mixed_selection_and_history(self):
+        from django.urls import reverse
+        from dashboard.models_attestation import AttestationSendLog
+        self.client.post(self._url(), {'action': 'start', 'participant_ids': [str(self.participant.id)],
+                                       'final_ids': [str(self.poster_v2.id)]})
+        self.assertEqual(AttestationSendLog.objects.filter(status='pending').count(), 2)
+        with mock.patch('dashboard.attestation_service.generate_attestation_pdf', return_value=b'%PDF'), \
+                mock.patch('dashboard.email_sender.send_email', return_value=(True, None, 'id')) as email:
+            self.client.post(self._url(), {'action': 'batch'})
+        self.assertEqual(sorted(c.kwargs['to_email'] for c in email.call_args_list),
+                         ['NADHIR@example.com', 'reg@example.com'])
+        history = self.client.get(reverse('dashboard:attestation_history', args=[self.event.id]))
+        self.assertContains(history, 'Nadhir Ghecham')
+        self.assertContains(history, 'Reg Istered')
+
+    def test_registered_participant_with_only_a_final_submission_gets_poster_details(self):
+        from dashboard.attestation_service import find_eposter_submission, poster_title
+        self.assertEqual(poster_title(find_eposter_submission(self.participant, self.event)), 'Registered poster')
+
+    def test_details_switch_off_sends_plain_attestation(self):
+        from dashboard.attestation_service import send_attestation_to_final_submission
+        self.template.include_eposter_details = False
+        self.template.save()
+        with mock.patch('dashboard.attestation_service.generate_attestation_pdf', return_value=b'%PDF') as pdf, \
+                mock.patch('dashboard.email_sender.send_email', return_value=(True, None, 'id')):
+            self.assertEqual(send_attestation_to_final_submission(self.template, self.second), (True, None))
+        self.assertIsNone(pdf.call_args.kwargs['poster_title'])

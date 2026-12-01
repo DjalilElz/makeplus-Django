@@ -74,7 +74,7 @@
         {% if presence %}<input type="hidden" name="presence" value="{{ presence }}">{% endif %}
         {% if profile %}<input type="hidden" name="profile" value="{{ profile }}">{% endif %}
         <div class="col-md-8">
-            <input type="text" class="form-control" name="search" placeholder="Rechercher par nom, e-mail ou badge..." value="{{ search }}">
+            <input type="text" class="form-control" name="search" placeholder="Rechercher par nom, e-mail, badge ou titre du poster..." value="{{ search }}">
         </div>
         <div class="col-md-2">
             <button type="submit" class="btn btn-outline-secondary w-100">
@@ -119,7 +119,7 @@
                             {% for reg in registrations %}
                             <tr>
                                 <td>
-                                    <input type="checkbox" class="form-check-input participant-checkbox" name="participant_ids" value="{{ reg.participant.id }}">
+                                    <input type="checkbox" class="form-check-input participant-checkbox recipient-checkbox" name="participant_ids" value="{{ reg.participant.id }}">
                                 </td>
                                 <td>
                                     <strong>{{ reg.participant.user.get_full_name|default:reg.participant.user.username }}</strong><br>
@@ -147,6 +147,71 @@
             </div>
         </div>
 
+        {% if final_total %}
+        <div class="card mt-4 border-primary">
+            <div class="card-header bg-light">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div>
+                        <strong><i class="bi bi-easel"></i> Présentateurs ePoster -- soumission finale ({{ final_total }})</strong>
+                        <div class="small text-muted">
+                            Auteurs ayant déposé leur ePoster via le formulaire de soumission finale sans être inscrits comme participants.
+                            Une attestation par poster, envoyée à l'e-mail de la soumission (les doublons d'un même poster sont regroupés).
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <div class="form-check">
+                        <input type="checkbox" class="form-check-input" id="select-all-finals">
+                        <label class="form-check-label fw-bold" for="select-all-finals">Tout sélectionner ({{ final_recipients|length }})</label>
+                    </div>
+                </div>
+                <div class="table-responsive" style="max-height: 500px; overflow-y: auto;">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th style="width: 40px;"></th>
+                                <th>Présentateur</th>
+                                <th>Poster</th>
+                                <th>Attestation</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for f in final_recipients %}
+                            <tr>
+                                <td>
+                                    <input type="checkbox" class="form-check-input final-checkbox recipient-checkbox" name="final_ids" value="{{ f.id }}">
+                                </td>
+                                <td>
+                                    <strong>{{ f.presenter_name }}</strong><br>
+                                    <small class="text-muted">{{ f.email }}</small>
+                                </td>
+                                <td>
+                                    <small>{{ f.poster_title|truncatechars:90 }}</small>
+                                    {% if f.contribution_number %}<br><small class="text-muted">N° {{ f.contribution_number }}</small>{% endif %}
+                                </td>
+                                <td>
+                                    {% if f.id in final_sent_ids %}<span class="badge bg-primary">Déjà envoyée</span>{% else %}<small class="text-muted">--</small>{% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="4" class="text-center text-muted py-4">Aucun présentateur trouvé</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if not template.include_eposter_details %}
+                <div class="alert alert-warning small mt-3 mb-0">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    L'option « Ajouter le titre du poster et les co-auteurs » est désactivée dans les réglages&nbsp;: ces présentateurs recevront l'attestation avec leur nom seulement.
+                    <a href="{% url 'dashboard:attestation_settings' event.id %}">Modifier les réglages</a>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
         <div class="form-check mt-3">
             <input class="form-check-input" type="checkbox" name="resend" value="1" id="resend-input">
             <label class="form-check-label fw-bold" for="resend-input">Renvoyer même si déjà envoyée</label>
@@ -163,15 +228,23 @@
 (function() {
     const selectAll = document.getElementById('select-all');
     const checkboxes = document.querySelectorAll('.participant-checkbox');
+    const finalCheckboxes = document.querySelectorAll('.final-checkbox');
+    const allRecipients = document.querySelectorAll('.recipient-checkbox');
+    const selectAllFinals = document.getElementById('select-all-finals');
     const submitBtn = document.getElementById('submit-btn');
     const countLabel = document.getElementById('selected-count');
     const form = document.getElementById('send-form');
 
     function updateCount() {
-        const checked = Array.from(checkboxes).filter(cb => cb.checked).length;
+        const checked = Array.from(allRecipients).filter(cb => cb.checked).length;
         countLabel.textContent = checked + ' sélectionné(s)';
         submitBtn.disabled = checked === 0;
-        selectAll.checked = checked === checkboxes.length && checkboxes.length > 0;
+        const checkedParticipants = Array.from(checkboxes).filter(cb => cb.checked).length;
+        selectAll.checked = checkedParticipants === checkboxes.length && checkboxes.length > 0;
+        if (selectAllFinals) {
+            const checkedFinals = Array.from(finalCheckboxes).filter(cb => cb.checked).length;
+            selectAllFinals.checked = checkedFinals === finalCheckboxes.length && finalCheckboxes.length > 0;
+        }
     }
 
     selectAll.addEventListener('change', function() {
@@ -179,18 +252,25 @@
         updateCount();
     });
 
-    checkboxes.forEach(cb => cb.addEventListener('change', updateCount));
+    if (selectAllFinals) {
+        selectAllFinals.addEventListener('change', function() {
+            finalCheckboxes.forEach(cb => { cb.checked = selectAllFinals.checked; });
+            updateCount();
+        });
+    }
+
+    allRecipients.forEach(cb => cb.addEventListener('change', updateCount));
 
     form.addEventListener('submit', function(e) {
-        const checked = Array.from(checkboxes).filter(cb => cb.checked).length;
+        const checked = Array.from(allRecipients).filter(cb => cb.checked).length;
         if (checked === 0) {
             e.preventDefault();
             return;
         }
         const resend = document.getElementById('resend-input').checked;
         const message = resend
-            ? `Générer et envoyer l'attestation à ${checked} participant(s), y compris ceux qui l'ont déjà reçue ? Un nouvel e-mail sera envoyé à chacun.`
-            : `Générer et envoyer l'attestation à ${checked} participant(s) ? Un e-mail sera envoyé à chacun.`;
+            ? `Générer et envoyer ${checked} attestation(s), y compris à ceux qui l'ont déjà reçue ? Un nouvel e-mail sera envoyé à chacun.`
+            : `Générer et envoyer ${checked} attestation(s) ? Un e-mail sera envoyé à chacun.`;
         if (!confirm(message)) {
             e.preventDefault();
             return;

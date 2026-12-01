@@ -111,15 +111,15 @@ def eposter_preview_samples(event):
     positions the blocks against the worst real case. Falls back to long
     sample texts when the event has no accepted ePoster yet.
     """
-    from .attestation_service import format_co_authors
+    from .attestation_service import format_co_authors, poster_title, eposter_final_submissions
     from .models_eposter import ScientificContributionSubmission
     title, co_authors = '', ''
-    submissions = ScientificContributionSubmission.objects.filter(
+    submissions = list(ScientificContributionSubmission.objects.filter(
         event=event, type_participation='e_poster', status='accepted',
-    ).only('titre_travail', 'auteurs')
+    ).only('titre_travail', 'auteurs')) + list(eposter_final_submissions(event).only('titre', 'co_auteurs'))
     for sub in submissions:
-        if len(sub.titre_travail or '') > len(title):
-            title = sub.titre_travail
+        if len(poster_title(sub)) > len(title):
+            title = poster_title(sub)
         authors = format_co_authors(sub)
         if len(authors) > len(co_authors):
             co_authors = authors
@@ -326,8 +326,9 @@ def attestation_send(request, event_id):
 
     if request.method == 'POST' and request.POST.get('action') == 'start':
         participant_ids = request.POST.getlist('participant_ids')
-        if not participant_ids:
-            messages.error(request, "Veuillez sélectionner au moins un participant.")
+        final_ids = set(request.POST.getlist('final_ids'))
+        if not participant_ids and not final_ids:
+            messages.error(request, "Veuillez sélectionner au moins un destinataire.")
             return redirect('dashboard:attestation_send', event_id=event.id)
 
         participants = Participant.objects.filter(
@@ -371,17 +372,38 @@ def attestation_send(request, event_id):
             else:
                 already_in_progress += 1
 
+        # ePoster presenters known only from the final submission form.
+        from .attestation_service import unique_eposter_final_submissions
+        finals = [f for f in unique_eposter_final_submissions(event) if str(f.id) in final_ids]
+        existing_by_final = {
+            log.final_submission_id: log
+            for log in AttestationSendLog.objects.filter(event=event, final_submission__in=finals)
+        }
+        for f in finals:
+            existing = existing_by_final.get(f.id)
+            if existing is None:
+                new_logs.append(AttestationSendLog(event=event, final_submission=f, status='pending', sent_by=request.user))
+            elif existing.status == 'failed' or (resend and existing.status == 'sent'):
+                existing.status = 'pending'
+                existing.error_message = ''
+                existing.sent_by = request.user
+                existing.sent_at = timezone.now()
+                existing.save(update_fields=['status', 'error_message', 'sent_by', 'sent_at'])
+                retried += 1
+            else:
+                already_in_progress += 1
+
         AttestationSendLog.objects.bulk_create(new_logs)
         total = len(new_logs) + retried
 
         if already_in_progress:
             messages.info(
                 request,
-                f"{already_in_progress} participant(s) avaient déjà reçu leur attestation (ou étaient déjà en cours d'envoi) et ont été ignorés."
+                f"{already_in_progress} destinataire(s) avaient déjà reçu leur attestation (ou étaient déjà en cours d'envoi) et ont été ignorés."
             )
 
         if total == 0:
-            messages.warning(request, "Tous les participants sélectionnés ont déjà reçu leur attestation.")
+            messages.warning(request, "Tous les destinataires sélectionnés ont déjà reçu leur attestation.")
             return redirect('dashboard:attestation_send', event_id=event.id)
 
         return render(request, 'dashboard/attestation/send_progress.html', {
@@ -390,18 +412,19 @@ def attestation_send(request, event_id):
         })
 
     if request.method == 'POST' and request.POST.get('action') == 'batch':
-        pending_qs = AttestationSendLog.objects.filter(event=event, status='pending').select_related('participant__user')
+        pending_qs = AttestationSendLog.objects.filter(event=event, status='pending').select_related(
+            'participant__user', 'final_submission')
         batch = list(pending_qs[:BATCH_SIZE])
 
         if not batch:
             return JsonResponse({'success': True, 'done': True, 'sent_this_batch': 0, 'failed_this_batch': 0, 'remaining': 0})
 
-        from .attestation_service import send_attestation_to_participant
+        from .attestation_service import send_attestation_for_log
 
         sent_count = 0
         failed_count = 0
         for log in batch:
-            success, error = send_attestation_to_participant(template, log.participant, sent_by=request.user)
+            success, error = send_attestation_for_log(template, log, sent_by=request.user)
             log.status = 'sent' if success else 'failed'
             log.error_message = (error or '')[:500]
             log.save(update_fields=['status', 'error_message'])
@@ -500,8 +523,39 @@ def attestation_send(request, event_id):
     }
     registrations = registrations.order_by('participant__user__first_name', 'participant__user__last_name')
 
+    # ePoster presenters who only filled in the final submission form: no
+    # account and no registration, so they are not in the list above.
+    # Anyone whose e-mail is a registered participant is left out here --
+    # they already get theirs from the participant list.
+    from .attestation_service import unique_eposter_final_submissions, final_presenter_name, poster_title
+    registered_emails = {
+        e.lower() for e in ParticipantEventRegistration.objects.filter(event=event)
+        .values_list('participant__user__email', flat=True) if e
+    }
+    final_recipients = [
+        f for f in unique_eposter_final_submissions(event)
+        if (f.email or '').strip().lower() not in registered_emails
+    ]
+    final_total = len(final_recipients)
+    for f in final_recipients:
+        f.presenter_name = final_presenter_name(f)
+        f.poster_title = poster_title(f)
+    if search:
+        needle = search.lower()
+        final_recipients = [
+            f for f in final_recipients
+            if needle in f.presenter_name.lower() or needle in (f.email or '').lower()
+            or needle in f.poster_title.lower() or needle in (f.contribution_number or '').lower()
+        ]
+    final_recipients.sort(key=lambda f: (f.presenter_name.lower(), f.poster_title.lower()))
+    final_sent_ids = set(
+        AttestationSendLog.objects.filter(event=event, status='sent', final_submission__isnull=False)
+        .values_list('final_submission_id', flat=True)
+    )
+
     sent_ids = set(
-        AttestationSendLog.objects.filter(event=event, status='sent').values_list('participant_id', flat=True)
+        AttestationSendLog.objects.filter(event=event, status='sent', participant__isnull=False)
+        .values_list('participant_id', flat=True)
     )
 
     context = {
@@ -515,6 +569,9 @@ def attestation_send(request, event_id):
         'eposter_count': eposter_count,
         'filter_urls': filter_urls,
         'sent_ids': sent_ids,
+        'final_recipients': final_recipients,
+        'final_total': final_total,
+        'final_sent_ids': final_sent_ids,
         'status': _attestation_status_counts(event),
     }
     return render(request, 'dashboard/attestation/send_picker.html', context)
@@ -548,7 +605,7 @@ def attestation_history(request, event_id):
     """
     event = get_object_or_404(Event, id=event_id)
     logs = AttestationSendLog.objects.filter(event=event).exclude(status='pending').select_related(
-        'participant__user', 'sent_by'
+        'participant__user', 'final_submission', 'sent_by'
     ).order_by('-sent_at')[:500]
 
     context = {'event': event, 'logs': logs, 'status': _attestation_status_counts(event)}

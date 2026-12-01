@@ -67,8 +67,9 @@
                         {% for log in logs %}
                         <tr>
                             <td>
-                                <strong>{{ log.participant.user.get_full_name|default:log.participant.user.username }}</strong><br>
-                                <small class="text-muted">{{ log.participant.user.email }}</small>
+                                <strong>{{ log.recipient_name }}</strong><br>
+                                <small class="text-muted">{{ log.recipient_email }}</small>
+                                {% if log.final_submission_id %}<br><small class="text-muted"><i class="bi bi-easel"></i> ePoster : {{ log.final_submission.titre|truncatechars:70 }}</small>{% endif %}
                             </td>
                             <td>
                                 {% if log.status == 'sent' %}

@@ -191,7 +191,14 @@ class AttestationSendLog(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='attestation_sends')
-    participant = models.ForeignKey(Participant, on_delete=models.CASCADE, related_name='attestation_sends')
+    # Exactly one of these two is set: a registered participant, or -- for
+    # ePoster presenters who only filled in the final submission form and
+    # never registered (no account, so no Participant) -- that final
+    # submission itself (one attestation per poster).
+    participant = models.ForeignKey(Participant, on_delete=models.CASCADE, related_name='attestation_sends',
+                                    null=True, blank=True)
+    final_submission = models.ForeignKey('dashboard.ScientificContributionFinalSubmission', on_delete=models.CASCADE,
+                                         related_name='attestation_sends', null=True, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES)
     error_message = models.CharField(max_length=500, blank=True)
     sent_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
@@ -208,4 +215,22 @@ class AttestationSendLog(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.participant} - {self.status} - {self.sent_at}"
+        return f"{self.participant or self.final_submission} - {self.status} - {self.sent_at}"
+
+    @property
+    def recipient_name(self):
+        if self.participant_id:
+            user = self.participant.user
+            return user.get_full_name() or user.username
+        if self.final_submission_id:
+            from .attestation_service import final_presenter_name
+            return final_presenter_name(self.final_submission)
+        return ''
+
+    @property
+    def recipient_email(self):
+        if self.participant_id:
+            return self.participant.user.email
+        if self.final_submission_id:
+            return self.final_submission.email
+        return ''
