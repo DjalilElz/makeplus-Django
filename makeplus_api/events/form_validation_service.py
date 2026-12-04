@@ -281,7 +281,11 @@ def get_or_create_user_by_email(email, first_name='', last_name=''):
     """
     user = User.objects.filter(email=email).first()
     if user:
-        return user
+        # Accounts created from an imported list often carry filler names
+        # ("N.A." / "Dr."); the name typed on this form replaces them, so
+        # the badge, caisse and attestation show the real person. A real
+        # name already on the account is left untouched.
+        return _fill_placeholder_names(user, first_name, last_name)
 
     username = email.split('@')[0]
     original_username = username

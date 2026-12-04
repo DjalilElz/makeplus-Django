@@ -772,10 +772,11 @@ def caisse_dashboard(request):
                     prices_by_payable_id[payable_id] = str(data['price'])
             status_catalog[str(status_id)] = prices_by_payable_id
 
-    # Recent transactions
-    recent_transactions = caisse.transactions.filter(
+    # Every completed transaction of this caisse, most recent first (the
+    # list scrolls; it used to stop at the last 10, hiding older sales).
+    recent_transactions = list(caisse.transactions.filter(
         status='completed'
-    ).select_related('participant__user', 'sponsor').prefetch_related('items').order_by('-created_at')[:10]
+    ).select_related('participant__user', 'sponsor').prefetch_related('items').order_by('-created_at', '-id'))
 
     # Everyone checked in for this event -- from a completed transaction
     # here (any amount, including 0 DZD) or an explicit "Marquer comme

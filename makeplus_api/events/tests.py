@@ -87,6 +87,18 @@ class PlaceholderAccountTests(TestCase):
         self.assertEqual(user.pk, existing.pk)
         self.assertTrue(user.has_usable_password())
 
+    def test_placeholder_names_from_an_import_are_replaced_by_the_form(self):
+        # Imported list (webinar) wrote "N.A." / "Dr." as the name; the
+        # person then registered to another event with their real name.
+        User.objects.create(username='imp', email='imp@example.com', first_name='N.A.', last_name='Dr.')
+        user = get_or_create_user_by_email('imp@example.com', ' Samia ', 'Daouadji')
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.last_name), ('Samia', 'Daouadji'))
+        # A real name is never overwritten, and a placeholder never replaces anything.
+        get_or_create_user_by_email('imp@example.com', 'Other', 'N.A.')
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.last_name), ('Samia', 'Daouadji'))
+
     @patch.object(FormRegistrationVerification, 'generate_code', return_value='111222')
     def test_free_flow_verification_creates_placeholder_and_participant(self, _mock_code):
         admin = User.objects.create_user(username='admin', password='x', is_staff=True)
