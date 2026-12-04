@@ -50,13 +50,13 @@ class Migration(migrations.Migration):
                     field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE,
                                             related_name='attestation_sends', to='events.participant'),
                 ),
-                migrations.AddField(
-                    model_name='attestationsendlog',
-                    name='final_submission',
-                    field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE,
-                                            related_name='attestation_sends',
-                                            to='dashboard.scientificcontributionfinalsubmission'),
-                ),
+                # No AddField for final_submission: the final-submission
+                # model (table dashboard_eposterfinalsubmission) is not in
+                # the migration graph's state under any name (see 0045),
+                # so a state FK to it makes `migrate` fail with "lazy
+                # reference ... doesn't provide model". The column, FK
+                # constraint and index are created by the SQL above; the
+                # ORM reads the field from models_attestation.py at runtime.
             ],
         ),
     ]
